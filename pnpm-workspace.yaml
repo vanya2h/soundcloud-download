@@ -2,3 +2,4 @@ packages:
   - 'extension'
   - 'host'
   - 'scripts'
+  - 'sc-agents'
