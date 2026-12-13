@@ -166,6 +166,12 @@ After sync, open rekordbox and run **Analyze Tracks** (right-click → Analyze) 
 
 ---
 
+## Agents: read-only SoundCloud API (`sc-agents`)
+
+`sc-agents/` gives agents read-only access to the official SoundCloud API through one shared client, a CLI (`node sc-agents/dist/cli.js --json ...`) and a stdio MCP server. Credentials live in `~/.config/v2h-soundcloud/` and never in the repo. See [sc-agents/README.md](sc-agents/README.md) for login, commands and MCP registration.
+
+---
+
 ## Project structure
 
 ```
@@ -185,6 +191,7 @@ soundcloud-dl/
 │   ├── index.js            # Main host process (download, M3U read/write, folder picker)
 │   ├── install.sh          # Installer — registers host with all detected Chromium browsers
 │   └── com.soundclouddl.host.json  # Manifest template
+├── sc-agents/              # Read-only SoundCloud API client, CLI and MCP server for agents
 ├── scripts/
 │   └── generate-icons.js   # Generates PNG icons from scratch (no deps)
 └── .claude/
