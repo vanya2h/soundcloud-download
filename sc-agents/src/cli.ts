@@ -4,8 +4,9 @@ import { SoundCloudClient, type SearchKind } from './client.js';
 import { loadCredentials } from './config.js';
 import { login } from './oauth.js';
 import * as ops from './ops.js';
+import { DEFAULTS, runUnfollow } from './unfollow.js';
 
-const USAGE = `sc-agents — read-only SoundCloud API for agents
+const USAGE = `sc-agents — SoundCloud API for agents (read-only, plus a gated unfollow)
 
 Usage: sc-agents <command> [args] [--json] [--limit N]
 
@@ -19,6 +20,17 @@ Commands:
   comments <track>              Comments on a track (URN, numeric id or URL)
   search users|playlists|tracks <query>
   resolve <url>                 Resolve a soundcloud.com URL to its API resource
+  unfollow --plan <csv> [--apply] [--dry-run]
+                                Unfollow the users in a curator plan. Dry-run unless --apply
+                                (--dry-run wins over --apply). See README for the log/backup.
+
+Unfollow options:
+  --log <path>            JSONL action log (default: <plan>.unfollow-log.jsonl next to the plan)
+  --backup-dir <dir>      Where --apply writes the followings backup (default: plan's directory)
+  --chunk-size N          Unfollows per chunk (default ${DEFAULTS.chunkSize})
+  --pause-sec N           Pause between chunks in seconds (default ${DEFAULTS.pauseMs / 1000})
+  --daily-cap N           Max unfollows per rolling 24h, counted from the log (default ${DEFAULTS.dailyCap})
+  --max-retries N         Retries per request on 429/5xx before stopping (default 5)
 
 Options:
   --json        Machine-readable JSON on stdout (for agents)
@@ -50,6 +62,15 @@ async function main(argv: string[]): Promise<number> {
       json: { type: 'boolean', default: false },
       limit: { type: 'string' },
       'print-url': { type: 'boolean', default: false },
+      plan: { type: 'string' },
+      apply: { type: 'boolean', default: false },
+      'dry-run': { type: 'boolean', default: false },
+      log: { type: 'string' },
+      'backup-dir': { type: 'string' },
+      'chunk-size': { type: 'string' },
+      'pause-sec': { type: 'string' },
+      'daily-cap': { type: 'string' },
+      'max-retries': { type: 'string' },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
@@ -62,7 +83,16 @@ async function main(argv: string[]): Promise<number> {
   const limit = values.limit !== undefined ? Number(values.limit) : undefined;
   if (limit !== undefined && (!Number.isInteger(limit) || limit <= 0)) throw new Error('--limit must be a positive integer');
 
-  const client = SoundCloudClient.create();
+  const int = (name: string, min: number): number | undefined => {
+    const raw = (values as Record<string, unknown>)[name] as string | undefined;
+    if (raw === undefined) return undefined;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < min) throw new Error(`--${name} must be an integer >= ${min}`);
+    return n;
+  };
+  const maxRetries = int('max-retries', 0);
+
+  const client = SoundCloudClient.create(maxRetries !== undefined ? { http: { maxRetries } } : {});
   const need = (n: number, what: string) => {
     if (args.length < n) throw new Error(`Usage: sc-agents ${cmd} ${what}`);
   };
@@ -106,6 +136,27 @@ async function main(argv: string[]): Promise<number> {
       need(1, '<url>');
       print(await ops.resolve(client, args[0]), json);
       return 0;
+    case 'unfollow': {
+      if (!values.plan) throw new Error('Usage: sc-agents unfollow --plan <csv> [--apply] [--dry-run]');
+      const pauseSec = int('pause-sec', 0);
+      const summary = await runUnfollow(
+        client,
+        {
+          planPath: values.plan,
+          // Dry-run is the default, and wins if both flags are given.
+          apply: values.apply! && !values['dry-run'],
+          logPath: values.log,
+          backupDir: values['backup-dir'],
+          chunkSize: int('chunk-size', 1),
+          pauseMs: pauseSec !== undefined ? pauseSec * 1000 : undefined,
+          dailyCap: int('daily-cap', 0),
+        },
+        { print: (line) => process.stderr.write(line + '\n') },
+      );
+      print(summary, json);
+      if (summary.stopped === 'auth' || summary.stopped === 'too_many_failures') return 1;
+      return summary.stopped ? 3 : 0;
+    }
     default:
       process.stderr.write(`Unknown command: ${cmd}\n\n${USAGE}`);
       return 1;
