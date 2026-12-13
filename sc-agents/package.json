@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Read-only SoundCloud API access for agents: shared client, CLI and MCP server",
+  "description": "SoundCloud API access for agents (read-only plus a gated CLI unfollow): shared client, CLI and MCP server",
   "bin": {
     "sc-agents": "dist/cli.js",
     "sc-agents-mcp": "dist/mcp.js"

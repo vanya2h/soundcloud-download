@@ -184,6 +184,18 @@ export class HttpClient {
 
   /** GET a JSON resource from the official API with pacing, retry/backoff and token refresh. */
   async get<T = unknown>(pathOrUrl: string, opts: RequestOptions = {}): Promise<T> {
+    return this.request<T>('GET', pathOrUrl, opts);
+  }
+
+  /**
+   * DELETE a resource on the official API, with the same pacing, retry/backoff and refresh as GET
+   * (DELETE is idempotent, so retrying it is safe). Resolves to the JSON body, or null when empty.
+   */
+  async del<T = unknown>(pathOrUrl: string, opts: RequestOptions = {}): Promise<T | null> {
+    return this.request<T | null>('DELETE', pathOrUrl, opts);
+  }
+
+  private async request<T>(method: 'GET' | 'DELETE', pathOrUrl: string, opts: RequestOptions): Promise<T> {
     let url = this.buildUrl(pathOrUrl, opts.query);
     const auth = opts.auth ?? 'any';
     let refreshed = false;
@@ -195,6 +207,7 @@ export class HttpClient {
       let res: Response;
       try {
         res = await this.fetchImpl(url, {
+          method,
           headers: { Authorization: `OAuth ${token}`, Accept: 'application/json; charset=utf-8' },
           redirect: 'manual',
           signal: AbortSignal.timeout(this.requestTimeoutMs),
@@ -207,13 +220,23 @@ export class HttpClient {
       await this.recordRateLimit(res);
 
       if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
-        // e.g. /resolve answers 302. Follow only to the official API so the token never leaves it.
+        // e.g. /resolve answers 302. Never follow a redirect for a write. Follow only to the official API so the token never leaves it.
+        if (method !== 'GET') throw new ApiError(res.status, `${method} ${new URL(url).pathname} answered a redirect; not following it`);
         if (++redirects > 5) throw new ApiError(res.status, 'Too many redirects');
         url = this.buildUrl(res.headers.get('location')!);
         attempt--;
         continue;
       }
-      if (res.ok) return (await res.json()) as T;
+      if (res.ok) {
+        if (method === 'GET') return (await res.json()) as T;
+        const text = await safeText(res, Infinity);
+        if (!text.trim()) return null as T;
+        try {
+          return JSON.parse(text) as T;
+        } catch {
+          return null as T;
+        }
+      }
 
       if (res.status === 401 && !refreshed) {
         refreshed = true;
@@ -232,7 +255,7 @@ export class HttpClient {
         await this.sleep(this.backoff(attempt));
         continue;
       }
-      throw new ApiError(res.status, `GET ${new URL(url).pathname} failed: HTTP ${res.status} ${await safeText(res)}`);
+      throw new ApiError(res.status, `${method} ${new URL(url).pathname} failed: HTTP ${res.status} ${await safeText(res)}`);
     }
   }
 
@@ -263,9 +286,9 @@ export class HttpClient {
   }
 }
 
-async function safeText(res: Response): Promise<string> {
+async function safeText(res: Response, max = 300): Promise<string> {
   try {
-    return (await res.text()).slice(0, 300);
+    return (await res.text()).slice(0, max);
   } catch {
     return '';
   }

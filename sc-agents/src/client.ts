@@ -1,5 +1,5 @@
 import { defaultPaths, loadCredentials, type Paths } from './config.js';
-import { FilePacer, HttpClient, type Pacer } from './http.js';
+import { FilePacer, HttpClient, type HttpOptions, type Pacer } from './http.js';
 import { Comment, Playlist, Track, User } from './models.js';
 import { TokenStore, type FetchLike } from './tokens.js';
 
@@ -13,8 +13,9 @@ export type SearchKind = 'users' | 'tracks' | 'playlists';
 const URN_RE = /^soundcloud:(tracks|users|playlists):\d+$/;
 
 /**
- * Read-only SoundCloud client over the official API (api.soundcloud.com).
- * Every agent, CLI command and MCP tool goes through this.
+ * SoundCloud client over the official API (api.soundcloud.com).
+ * Every agent, CLI command and MCP tool goes through this. It is read-only
+ * apart from `unfollow`, which only the gated CLI command calls.
  */
 export class SoundCloudClient {
   constructor(
@@ -23,13 +24,22 @@ export class SoundCloudClient {
     readonly paths: Paths,
   ) {}
 
-  static create(opts: { paths?: Paths; fetch?: FetchLike; pacer?: Pacer; intervalMs?: number } = {}): SoundCloudClient {
+  static create(
+    opts: {
+      paths?: Paths;
+      fetch?: FetchLike;
+      pacer?: Pacer;
+      intervalMs?: number;
+      /** Retry/backoff tuning and injectable clock/sleep (tests, or the unfollow command's --max-retries). */
+      http?: Pick<HttpOptions, 'maxRetries' | 'baseBackoffMs' | 'maxBackoffMs' | 'sleep' | 'now'>;
+    } = {},
+  ): SoundCloudClient {
     const paths = opts.paths ?? defaultPaths();
     let creds: ReturnType<typeof loadCredentials> | undefined;
     const credentials = () => (creds ??= loadCredentials(paths));
     const tokens = new TokenStore({ paths, credentials, fetch: opts.fetch });
     const pacer = opts.pacer ?? new FilePacer(paths.paceFile, opts.intervalMs ?? Number(process.env.SC_AGENTS_INTERVAL_MS ?? 1000));
-    const http = new HttpClient({ tokens, pacer, paths, fetch: opts.fetch });
+    const http = new HttpClient({ ...opts.http, tokens, pacer, paths, fetch: opts.fetch });
     return new SoundCloudClient(http, tokens, paths);
   }
 
@@ -50,6 +60,20 @@ export class SoundCloudClient {
   async followings(opts: ListOptions = {}): Promise<User[]> {
     const items = await this.http.collect('/me/followings', { auth: 'user', max: opts.limit });
     return items.map((u) => User.parse(u));
+  }
+
+  /** Every user you follow, unparsed (all fields kept), fully paginated. Used for the pre-unfollow backup. */
+  async followingsRaw(): Promise<Array<Record<string, unknown>>> {
+    return this.http.collect('/me/followings', { auth: 'user', pageSize: 200 });
+  }
+
+  /**
+   * The client's only write: stop following a user. CLI-only (the `unfollow` command,
+   * dry-run by default); deliberately not exposed as an MCP tool.
+   */
+  async unfollow(userUrn: string): Promise<void> {
+    if (!/^soundcloud:users:\d+$/.test(userUrn)) throw new Error(`Not a user URN: ${userUrn}`);
+    await this.http.del(`/me/followings/${userUrn}`, { auth: 'user' });
   }
 
   /** Accepts a track URN, a numeric id, or a soundcloud.com URL. */
