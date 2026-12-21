@@ -4,9 +4,10 @@ import { SoundCloudClient, type SearchKind } from './client.js';
 import { loadCredentials } from './config.js';
 import { login } from './oauth.js';
 import * as ops from './ops.js';
+import { runFollow } from './follow.js';
 import { DEFAULTS, runUnfollow } from './unfollow.js';
 
-const USAGE = `sc-agents — SoundCloud API for agents (read-only, plus a gated unfollow)
+const USAGE = `sc-agents — SoundCloud API for agents (read-only, plus gated unfollow/follow)
 
 Usage: sc-agents <command> [args] [--json] [--limit N]
 
@@ -23,13 +24,16 @@ Commands:
   unfollow --plan <csv> [--apply] [--dry-run]
                                 Unfollow the users in a curator plan. Dry-run unless --apply
                                 (--dry-run wins over --apply). See README for the log/backup.
+  follow --plan <csv> [--apply] [--dry-run]
+                                Re-follow the users in a plan (restore mistaken unfollows).
+                                Dry-run unless --apply (--dry-run wins). Same options as unfollow.
 
-Unfollow options:
-  --log <path>            JSONL action log (default: <plan>.unfollow-log.jsonl next to the plan)
+Unfollow / follow options:
+  --log <path>            JSONL action log (default: <plan>.unfollow-log.jsonl / <plan>.follow-log.jsonl)
   --backup-dir <dir>      Where --apply writes the followings backup (default: plan's directory)
-  --chunk-size N          Unfollows per chunk (default ${DEFAULTS.chunkSize})
+  --chunk-size N          Unfollows/follows per chunk (default ${DEFAULTS.chunkSize})
   --pause-sec N           Pause between chunks in seconds (default ${DEFAULTS.pauseMs / 1000})
-  --daily-cap N           Max unfollows per rolling 24h, counted from the log (default ${DEFAULTS.dailyCap})
+  --daily-cap N           Max unfollows/follows per rolling 24h, counted from the log (default ${DEFAULTS.dailyCap})
   --max-retries N         Retries per request on 429/5xx before stopping (default 5)
 
 Options:
@@ -140,6 +144,27 @@ async function main(argv: string[]): Promise<number> {
       if (!values.plan) throw new Error('Usage: sc-agents unfollow --plan <csv> [--apply] [--dry-run]');
       const pauseSec = int('pause-sec', 0);
       const summary = await runUnfollow(
+        client,
+        {
+          planPath: values.plan,
+          // Dry-run is the default, and wins if both flags are given.
+          apply: values.apply! && !values['dry-run'],
+          logPath: values.log,
+          backupDir: values['backup-dir'],
+          chunkSize: int('chunk-size', 1),
+          pauseMs: pauseSec !== undefined ? pauseSec * 1000 : undefined,
+          dailyCap: int('daily-cap', 0),
+        },
+        { print: (line) => process.stderr.write(line + '\n') },
+      );
+      print(summary, json);
+      if (summary.stopped === 'auth' || summary.stopped === 'too_many_failures') return 1;
+      return summary.stopped ? 3 : 0;
+    }
+    case 'follow': {
+      if (!values.plan) throw new Error('Usage: sc-agents follow --plan <csv> [--apply] [--dry-run]');
+      const pauseSec = int('pause-sec', 0);
+      const summary = await runFollow(
         client,
         {
           planPath: values.plan,

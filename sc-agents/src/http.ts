@@ -195,7 +195,16 @@ export class HttpClient {
     return this.request<T | null>('DELETE', pathOrUrl, opts);
   }
 
-  private async request<T>(method: 'GET' | 'DELETE', pathOrUrl: string, opts: RequestOptions): Promise<T> {
+  /**
+   * POST to a resource on the official API, with the same pacing, retry/backoff and refresh as GET.
+   * Only used for follow, which is idempotent (following someone you already follow is a no-op),
+   * so retrying it is safe. Resolves to the JSON body, or null when empty.
+   */
+  async post<T = unknown>(pathOrUrl: string, opts: RequestOptions = {}): Promise<T | null> {
+    return this.request<T | null>('POST', pathOrUrl, opts);
+  }
+
+  private async request<T>(method: 'GET' | 'DELETE' | 'POST', pathOrUrl: string, opts: RequestOptions): Promise<T> {
     let url = this.buildUrl(pathOrUrl, opts.query);
     const auth = opts.auth ?? 'any';
     let refreshed = false;

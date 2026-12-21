@@ -3,7 +3,7 @@
 Read access to the **official SoundCloud API** (`api.soundcloud.com`) for V2H's agents. Everything goes through one shared client, which a CLI and a local MCP server both use.
 
 - Official API only. It never calls `api-v2` or uses scraped `client_id`s. The HTTP layer refuses any other host.
-- **Read-only, with one gated exception.** The only write is the CLI `unfollow` command (see [Unfollow](#unfollow-gated-write)), which is a dry-run unless you pass `--apply`. There is no follow, comment, like, repost or track update, and the MCP server exposes no write tool.
+- **Read-only, with two gated exceptions.** The only writes are the CLI `unfollow` command (see [Unfollow](#unfollow-gated-write)) and the CLI `follow` command (see [Follow](#follow-gated-re-follow)), both dry-runs unless you pass `--apply`. There is no comment, like, repost, playlist or track update, and the MCP server exposes no write tool.
 - Every agent shares one app budget (about 100 req/min). Requests are paced at **1 req/s across all processes** through a shared slot file. On a 429 it honours `Retry-After` and pauses every process. It records `X-Ratelimit-*` headers.
 
 ## Where secrets live
@@ -60,6 +60,7 @@ node sc-agents/dist/cli.js <command> [--json] [--limit N]
 | `search users\|playlists\|tracks <query>` | Search (default 20 results) |
 | `resolve <url>` | Resolve a soundcloud.com URL to its API resource |
 | `unfollow --plan <csv> [--apply] [--dry-run]` | Unfollow users from a curator plan. **Dry-run unless `--apply`**; see below |
+| `follow --plan <csv> [--apply] [--dry-run]` | Re-follow users from a plan (restore mistaken unfollows). **Dry-run unless `--apply`**; see below |
 
 For agents, use `--json`. It prints JSON on stdout, and on failure it prints `{"error": "...", "name": "..."}` and exits non-zero. Lists page through results with `linked_partitioning` and identify items by `urn`.
 
@@ -111,7 +112,7 @@ Progress goes to stderr and the summary to stdout. **Exit codes:** `0` means don
 { "taken_at": "2026-12-13T21:10:00.000Z", "count": 1758, "followings": [ { "urn": "soundcloud:users:123", "username": "...", "permalink_url": "...", ... } ] }
 ```
 
-`followings` holds the API's user objects unchanged. To undo an unfollow, follow that user again by hand on SoundCloud. Re-following is deliberately not automated.
+`followings` holds the API's user objects unchanged. To undo an unfollow, put the users in a plan and use the gated [`follow`](#follow-gated-re-follow) command.
 
 **Example.**
 
@@ -128,9 +129,35 @@ node sc-agents/dist/cli.js unfollow --plan ~/v2h/followings/unfollow-plan.csv --
 
 The log is written to `~/v2h/followings/unfollow-plan.unfollow-log.jsonl` and the backup to `~/v2h/followings/followings-backup-<timestamp>.json`.
 
+## Follow (gated re-follow)
+
+```bash
+node sc-agents/dist/cli.js follow --plan <csv> [--apply] [--dry-run] [options]
+```
+
+The mirror image of `unfollow`, for restoring accounts that were unfollowed by mistake. It takes the same options, plan format and safety rules, with these differences:
+
+- `--apply` calls `POST /me/followings/{user_urn}`. Nothing else is written: no likes, reposts, playlists, comments or messages.
+- A planned user SoundCloud already lists as followed is reported as `already-followed`, logged as `skipped` / `already_following`, and gets no POST. A user this log already records as `followed` is skipped as `already_followed` (resume).
+- When a row has both a `link` and a `urn`, the link is still resolved and must match the urn; a mismatch is skipped as `unresolved`. If the link no longer resolves (e.g. a renamed permalink), the urn is used and a warning is printed.
+- The log defaults to `<plan dir>/<plan name>.follow-log.jsonl`. `action` is one of `resolved`, `followed`, `dry_run` (would follow), `skipped` or `failed`. The daily cap (default 150 per rolling 24h) counts `followed` entries in that log.
+- The pre-apply backup, chunking (50, 180 s pause), 429/`Retry-After` handling, `--max-retries`, the run lock and the exit codes (0 done, 3 resumable cap/429 stop, 1 auth/too many failures/other) are the same as for `unfollow`.
+
+`plans/restore-keep-list.csv` holds the 12 keep-list accounts the 2026-12-19 unfollow batch removed by mistake:
+
+```bash
+# 1. Dry-run (no writes, no backup)
+node sc-agents/dist/cli.js follow --plan sc-agents/plans/restore-keep-list.csv
+
+# 2. Apply, with the owner's approval: backup, then the 12 follows (one chunk)
+node sc-agents/dist/cli.js follow --plan sc-agents/plans/restore-keep-list.csv --apply
+```
+
+The log, lock and backups written next to the plan are git-ignored.
+
 ## MCP server
 
-A stdio MCP server over the same core. It exposes these read-only tools, all marked `readOnlyHint`. Unfollow is deliberately CLI-only:
+A stdio MCP server over the same core. It exposes these read-only tools, all marked `readOnlyHint`. Unfollow and follow are deliberately CLI-only:
 
 `sc_health`, `sc_me`, `sc_my_tracks`, `sc_followers`, `sc_followings`, `sc_track_comments`, `sc_search`, `sc_resolve`.
 
@@ -163,4 +190,4 @@ pnpm --filter @soundcloud-dl/sc-agents test       # vitest, mocked HTTP; never h
 pnpm --filter @soundcloud-dl/sc-agents typecheck
 ```
 
-The tests cover the token store: atomic writes, mode 600, a single refresh under concurrency, stale-lock recovery, and client-credentials caching. They also cover pagination, 429/5xx/network backoff, 401 refresh, redirect host pinning and cross-process pacing. The `unfollow` tests run against a fake API with an injected sleep. They cover: dry-run sends no DELETE, chunking and the pause, the rolling daily cap, resume from the log, the backup written before the first DELETE and the abort when it fails, not-following skips, link resolution and unresolved rows, `Retry-After` waits, stopping cleanly after repeated 429s, and 403 stops.
+The tests cover the token store: atomic writes, mode 600, a single refresh under concurrency, stale-lock recovery, and client-credentials caching. They also cover pagination, 429/5xx/network backoff, 401 refresh, redirect host pinning and cross-process pacing. The `unfollow` tests run against a fake API with an injected sleep. They cover: dry-run sends no DELETE, chunking and the pause, the rolling daily cap, resume from the log, the backup written before the first DELETE and the abort when it fails, not-following skips, link resolution and unresolved rows, `Retry-After` waits, stopping cleanly after repeated 429s, and 403 stops. The `follow` tests cover the same ground for POSTs, plus already-followed skips, the link/urn cross-check and the shipped restore plan.

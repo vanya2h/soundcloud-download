@@ -15,7 +15,7 @@ const URN_RE = /^soundcloud:(tracks|users|playlists):\d+$/;
 /**
  * SoundCloud client over the official API (api.soundcloud.com).
  * Every agent, CLI command and MCP tool goes through this. It is read-only
- * apart from `unfollow`, which only the gated CLI command calls.
+ * apart from `unfollow` and `follow`, which only the gated CLI commands call.
  */
 export class SoundCloudClient {
   constructor(
@@ -74,6 +74,15 @@ export class SoundCloudClient {
   async unfollow(userUrn: string): Promise<void> {
     if (!/^soundcloud:users:\d+$/.test(userUrn)) throw new Error(`Not a user URN: ${userUrn}`);
     await this.http.del(`/me/followings/${userUrn}`, { auth: 'user' });
+  }
+
+  /**
+   * Follow a user. CLI-only (the `follow` command, dry-run by default, used to restore
+   * accounts unfollowed by mistake); deliberately not exposed as an MCP tool.
+   */
+  async follow(userUrn: string): Promise<void> {
+    if (!/^soundcloud:users:\d+$/.test(userUrn)) throw new Error(`Not a user URN: ${userUrn}`);
+    await this.http.post(`/me/followings/${userUrn}`, { auth: 'user' });
   }
 
   /** Accepts a track URN, a numeric id, or a soundcloud.com URL. */

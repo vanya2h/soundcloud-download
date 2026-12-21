@@ -1,1 +1,4 @@
 dist/
+plans/*.jsonl
+plans/*.lock
+plans/followings-backup-*.json

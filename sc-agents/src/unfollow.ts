@@ -139,7 +139,7 @@ export async function readLog(path: string): Promise<LogEntry[]> {
 // ---------------------------------------------------------------- run lock
 
 /** One apply/dry-run per log at a time, so two runs cannot double-spend the daily cap. */
-async function acquireRunLock(logPath: string): Promise<() => Promise<void>> {
+export async function acquireRunLock(logPath: string, label = 'unfollow'): Promise<() => Promise<void>> {
   const lockPath = `${logPath}.lock`;
   const token = `${process.pid}:${randomBytes(6).toString('hex')}`;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -163,7 +163,7 @@ async function acquireRunLock(logPath: string): Promise<() => Promise<void>> {
       } catch {
         /* unreadable */
       }
-      if (pid !== undefined && pidAlive(pid)) throw new Error(`Another unfollow run (pid ${pid}) is using ${logPath}`);
+      if (pid !== undefined && pidAlive(pid)) throw new Error(`Another ${label} run (pid ${pid}) is using ${logPath}`);
       await fs.rm(lockPath, { force: true });
     }
   }
